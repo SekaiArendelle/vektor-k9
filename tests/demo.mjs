@@ -187,7 +187,9 @@ try {
     await wait(2200)
     await click('指令日志')
     await wait(3000)
-    await click(p.getByText('导出 CSV').last())
+    const exported = p.waitForEvent('download')
+    await click(p.locator('button').filter({ hasText: '导出 CSV' }).last())
+    await exported
     await wait(1800)
     await p.evaluate(() => scrollTo(0, 0))
     await nav('实时监控')
