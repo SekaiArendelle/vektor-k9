@@ -384,11 +384,12 @@ export class Simulator {
       this.low = true
       this.alarm('电量不足，请及时充电')
     }
-    append(this.samples, sample, 86400)
+    // 2 Hz 留出调度与浏览器绘制余量，最多保留约 24 小时。
+    append(this.samples, sample, 172800)
     this.nextSample =
       this.nextSample && ts >= this.nextSample && ts - this.nextSample < 200
-        ? this.nextSample + 1000
-        : ts + 1000
+        ? this.nextSample + 500
+        : ts + 500
     this.emit({ type: 'telemetry', ts, payload: sample })
     this.progress(ts)
   }

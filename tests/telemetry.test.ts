@@ -22,11 +22,11 @@ test('30 minutes of simulated ticks: cadence, ranges, valid samples', () => {
   for (let n = 1; n <= 18000; n++) robot.tick(t + n * 100)
   assert.equal(frames.filter((f) => f.type === 'pose').length, 18000)
   const samples = robot.samples
-  assert.equal(samples.length, 1801)
+  assert.equal(samples.length, 3601)
   for (let i = 1; i < samples.length; i++) {
     const s = samples[i],
       p = samples[i - 1]
-    assert.equal(s.ts - p.ts, 1000)
+    assert.equal(s.ts - p.ts, 500)
     assert.deepEqual(validate(s, p).bad, [])
   }
 })
