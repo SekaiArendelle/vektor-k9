@@ -1,14 +1,17 @@
 {
-  "name": "repo",
+  "name": "vector-k9",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "VECTOR K9 机器狗实时监控与任务控制系统",
+  "private": true,
   "scripts": {
     "test": "tsx --test tests/*.test.ts",
     "dev": "concurrently -k \"tsx mock-server/index.ts --dev\" \"vite\"",
     "build": "vue-tsc --noEmit && vite build",
     "start": "tsx mock-server/index.ts",
-    "lint": "eslint src mock-server"
+    "lint": "eslint src mock-server",
+    "test:ui": "node --import tsx tests/interaction.mjs",
+    "test:live": "node --import tsx tests/realtime.mjs",
+    "format:check": "prettier --check src mock-server tests"
   },
   "keywords": [],
   "author": "",

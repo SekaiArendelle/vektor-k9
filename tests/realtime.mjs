@@ -33,6 +33,19 @@ try {
   await p.getByText('登录控制台').click()
   await p.getByText('在线', { exact: true }).first().waitFor()
   const cdp = await p.context().newCDPSession(p)
+  // 使用页面观察器记录 IMU 更新触发的绘制时刻，排除首次装载。
+  await p.evaluate(() => {
+    window.trendPaints = []
+    const original = CanvasRenderingContext2D.prototype.clearRect
+    CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+      if (
+        this.canvas.closest('.plot') &&
+        performance.now() - (window.trendPaints.at(-1) ?? 0) > 100
+      )
+        window.trendPaints.push(performance.now())
+      return original.apply(this, args)
+    }
+  })
   const start = Date.now()
   const samples = []
   while (true) {
@@ -59,6 +72,18 @@ try {
       )
     }
   }
+  const paints = await p.evaluate(() => window.trendPaints)
+  const intervals = paints.slice(1).map((v, i) => v - paints[i])
+  console.log(
+    'trend paints',
+    paints.length,
+    'avg',
+    (intervals.reduce((a, b) => a + b, 0) / intervals.length).toFixed(1),
+    'max',
+    Math.max(...intervals),
+  )
+  if (process.env.SHOT)
+    await p.screenshot({ path: process.env.SHOT, fullPage: true, quality: 92, type: 'jpeg' })
   if (process.env.TEST_HLS) {
     // 用本机 FFmpeg 测试图生成短 HLS 串流，无需外网或真实摄像头。
     execFileSync(

@@ -86,7 +86,7 @@ const data = computed(() =>
         </div>
         <label
           ><select v-model.number="seconds" aria-label="实时窗口">
-            <option v-for="s in [15, 30, 60, 300]" :key="s" :value="s">
+            <option v-for="s in [15, 30, 60, 120]" :key="s" :value="s">
               近 {{ s }} 秒
             </option></select
           ><ChevronDown :size="14"
@@ -101,7 +101,7 @@ const data = computed(() =>
       <div class="head">
         <Scan />环境感知<RadioTower class="muted" style="margin-left: auto" :size="16" /><small
           class="muted mono"
-          >1 Hz</small
+          >2 Hz</small
         >
       </div>
       <Gauges />

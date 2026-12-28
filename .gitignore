@@ -1,4 +1,6 @@
 node_modules/
 .env.local
+mock-server/templates.json
+mock-server/templates.json.tmp
 *.log
 *.tsbuildinfo
