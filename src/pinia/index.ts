@@ -105,6 +105,7 @@ export function connect() {
     t = useTelemetry()
   function receive(f: Frame) {
     if (!d.online) {
+      if (alarm.banner.startsWith('机器狗离线')) alarm.banner = ''
       d.online = true
       d.retry = 0
       api
@@ -132,6 +133,11 @@ export function connect() {
         const s = validate(f.payload, d.sample)
         d.sample = s
         d.locked = s.mode === '急停'
+        if (
+          (!d.locked && alarm.banner === '急停已锁定') ||
+          (s.battery > alarm.rules.battery[0] && /^(电量不足|电量 越界)/.test(alarm.banner))
+        )
+          alarm.banner = ''
         t.push(s)
         alarm.check(s)
         break

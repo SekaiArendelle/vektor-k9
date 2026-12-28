@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { Activity, ClipboardList, Download, Pause, Play, RotateCcw, Search } from 'lucide-vue-next'
 import { ElMessage, ElPagination } from 'element-plus'
 import { api } from '../api'
+import { empty, validate } from '../utils/validate'
 import Trend from '../components/Trend.vue'
 import type { Command, Sample, Task } from '../types/protocol'
 
@@ -107,7 +108,12 @@ async function load(kind: Kind, page: number) {
     if (requests[kind] !== id) return
     totals.value[kind] = data.total
     if (kind === 'telemetry') {
-      samples.value = data.items as Sample[]
+      // 回放采用实时管道的逐轴校验；导出的原始记录仍包含故障标识。
+      let prev = empty
+      samples.value = (data.items as Sample[]).map((raw) => {
+        prev = validate(raw, prev)
+        return prev
+      })
       seek(Math.max(0, samples.value.length - 1))
     } else if (kind === 'tasks') tasks.value = data.items as Task[]
     else logs.value = data.items as Command[]

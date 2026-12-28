@@ -233,7 +233,7 @@ nav {
   a:hover {
     color: white;
   }
-  .router-link-active:after {
+  .router-link-exact-active:after {
     content: '';
     position: absolute;
     bottom: -1px;
@@ -243,7 +243,7 @@ nav {
     background: var(--accent);
   }
 }
-.router-link-active {
+.router-link-exact-active {
   color: var(--accent);
 }
 .account {
