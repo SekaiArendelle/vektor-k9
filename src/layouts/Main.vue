@@ -106,8 +106,10 @@ async function toggle() {
           class="icon"
           title="告警阈值"
           @click="
-            draft = JSON.parse(JSON.stringify(a.rules))
-            drawer = '告警阈值'
+            () => {
+              draft = JSON.parse(JSON.stringify(a.rules))
+              drawer = '告警阈值'
+            }
           "
         >
           <SlidersHorizontal /></button
@@ -117,16 +119,17 @@ async function toggle() {
           class="icon"
           title="告警日志"
           @click="
-            drawer = '告警日志'
-            a.unread = 0
+            () => {
+              drawer = '告警日志'
+              a.unread = 0
+            }
           "
         >
           <Bell /><i v-if="a.unread">{{ Math.min(99, a.unread) }}</i></button
         ><ElPopover trigger="click" width="155"
           ><template #reference
             ><button class="row account">
-              <strong>{{ u.role[0].toUpperCase() }}</strong
-              ><span>{{ roles[u.role] }}</span
+              <strong>{{ u.role[0].toUpperCase() }}</strong><span>{{ roles[u.role] }}</span
               ><ChevronDown :size="15" /></button></template
           ><button class="btn" @click="logout"><LogOut :size="16" />退出登录</button></ElPopover
         >
@@ -194,8 +197,10 @@ async function toggle() {
     <template v-if="drawer === '告警阈值'"
       ><div class="rule muted"><span>传感器</span><span>下限</span><span>上限</span></div>
       <div v-for="(v, k) in draft" :key="k" class="rule">
-        <label>{{ k === 'battery' ? '电量 %' : metrics[k].join(' ') }}</label
-        ><input v-model.number="v[0]" type="number" /><input v-model.number="v[1]" type="number" />
+        <label>{{ k === 'battery' ? '电量 %' : metrics[k].join(' ') }}</label><input
+          v-model.number="v[0]"
+          type="number"
+        /><input v-model.number="v[1]" type="number" />
       </div>
       <button class="btn primary" @click="save"><Check :size="16" />保存阈值</button></template
     ></ElDrawer
