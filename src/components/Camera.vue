@@ -208,10 +208,7 @@ onBeforeUnmount(() => {
         muted
         playsinline
         @playing="ready = true"
-        @waiting="
-          ready = false
-          resetCounter()
-        "
+        @waiting="() => { ready = false; resetCounter() }"
         @ended="ready = false"
       />
       <div class="shade" />
