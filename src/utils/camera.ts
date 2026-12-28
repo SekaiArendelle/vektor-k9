@@ -125,7 +125,14 @@ function concrete(world: World, bays: number) {
     c.restore()
   }
   for (let i = 0; i < 50000; i++)
-    paint(c, '#181a2033', Math.random() * n, Math.random() * n, 1 + Math.random() * 5, 1 + Math.random() * 2)
+    paint(
+      c,
+      '#181a2033',
+      Math.random() * n,
+      Math.random() * n,
+      1 + Math.random() * 5,
+      1 + Math.random() * 2,
+    )
   return grain(c, 40)
 }
 function wall(index: number) {
@@ -369,7 +376,9 @@ function sceneFor(a: Warehouse) {
 // CPU fallback: inverse-project floor/roof pixels and intersect vertical faces per column.
 function software(a: Warehouse, c: Ink) {
   function pixels(image: HTMLCanvasElement) {
-    return new Uint32Array(image.getContext('2d')!.getImageData(0, 0, image.width, image.height).data.buffer)
+    return new Uint32Array(
+      image.getContext('2d')!.getImageData(0, 0, image.width, image.height).data.buffer,
+    )
   }
   const floor = pixels(a.floor),
     top = pixels(a.top),
@@ -414,7 +423,12 @@ function software(a: Warehouse, c: Ink) {
       const depth = Math.min(tx, ty),
         u = (tx < ty ? p.y + depth * dy : p.x + depth * dx) / span
       const hits = [
-        { depth, image: a.walls[Math.min(a.bays - 1, Math.max(0, Math.floor(u)))], u: u % 1, height: roof },
+        {
+          depth,
+          image: a.walls[Math.min(a.bays - 1, Math.max(0, Math.floor(u)))],
+          u: u % 1,
+          height: roof,
+        },
       ]
       for (const box of boxes) {
         const { x, y, w: bw, h: bh } = box.rect
@@ -429,7 +443,12 @@ function software(a: Warehouse, c: Ink) {
         const side = nearX > nearY
         let t = side ? (p.y + dy * d - y) / bh : (p.x + dx * d - x) / bw
         if (side ? dx > 0 : dy < 0) t = 1 - t
-        hits.push({ depth: d, image: side === bw > bh ? box.front : box.side, u: t, height: box.height })
+        hits.push({
+          depth: d,
+          image: side === bw > bh ? box.front : box.side,
+          u: t,
+          height: box.height,
+        })
       }
       for (const hit of hits.sort((l, r) => r.depth - l.depth)) {
         const { image, height } = hit,
@@ -477,7 +496,8 @@ export function createCamera(canvas: HTMLCanvasElement, world: World) {
       if (!current || dt > 500) current = { ...target, dynamic: { ...dynamic } }
       const p = current,
         alpha = 1 - Math.exp(-dt / 65)
-      for (const key of ['x', 'y', 'pitch', 'roll'] as const) p[key] += (target[key] - p[key]) * alpha
+      for (const key of ['x', 'y', 'pitch', 'roll'] as const)
+        p[key] += (target[key] - p[key]) * alpha
       const diff = (target.yaw - p.yaw) * rad
       p.yaw += (Math.atan2(Math.sin(diff), Math.cos(diff)) / rad) * alpha
       for (const key of ['x', 'y', 'w', 'h'] as const)

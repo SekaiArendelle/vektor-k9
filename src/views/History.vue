@@ -80,7 +80,12 @@ function play() {
 }
 onBeforeUnmount(pause)
 
-async function fetchPage<K extends Kind>(kind: K, page: number, size: number, interval = range.value) {
+async function fetchPage<K extends Kind>(
+  kind: K,
+  page: number,
+  size: number,
+  interval = range.value,
+) {
   const { data } = await api.get<Page<Records[K]>>(`/history/${kind}`, {
     params: { ...interval, page, size },
   })
@@ -179,7 +184,10 @@ async function download(kind: Kind) {
   try {
     let blob: Blob
     if (kind === 'logs') {
-      const { data } = await api.get<Blob>('/logs/export', { params: interval, responseType: 'blob' })
+      const { data } = await api.get<Blob>('/logs/export', {
+        params: interval,
+        responseType: 'blob',
+      })
       blob = data
     } else {
       const header =
@@ -379,7 +387,13 @@ async function download(kind: Kind) {
         </table>
       </div>
       <div v-if="loading[tab] || errors[tab] || !totals[tab]" class="empty muted">
-        {{ loading[tab] ? '加载中…' : errors[tab] ? '读取失败，请重新查询' : `该时段暂无${names[tab]}` }}
+        {{
+          loading[tab]
+            ? '加载中…'
+            : errors[tab]
+              ? '读取失败，请重新查询'
+              : `该时段暂无${names[tab]}`
+        }}
       </div>
       <div v-if="totals[tab]" class="pager row">
         <span class="muted">共 {{ totals[tab] }} 条</span>

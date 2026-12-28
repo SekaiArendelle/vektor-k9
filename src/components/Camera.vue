@@ -29,6 +29,22 @@ const status = computed(() => {
 })
 let camera: ReturnType<typeof createCamera> | undefined
 let hls: Hls | undefined
+const quality = ref(0)
+// 仿真固定短边采样；HLS 多码率清单按最接近的高度选档。
+function qualityChanged() {
+  if (!hls?.levels.length) return
+  const levels = hls.levels
+  hls.currentLevel = !quality.value
+    ? -1
+    : levels.reduce(
+        (best, item, i) =>
+          Math.abs(item.height - quality.value) < Math.abs(levels[best].height - quality.value)
+            ? i
+            : best,
+        0,
+      )
+}
+watch(quality, qualityChanged)
 let generation = 0,
   raf = 0,
   last = 0,
@@ -70,7 +86,8 @@ function frame(now: number) {
     const { clientWidth: w, clientHeight: h } = stage.value!
     if (!w || !h || !d.world.size || !d.world.dynamic.w) return
     camera ??= createCamera(surface, d.world)
-    camera.draw(d.pose, dt, w, h)
+    const scale = quality.value ? quality.value / h : 1
+    camera.draw(d.pose, dt, Math.round(w * scale), Math.round(h * scale))
     resolution.value = `${surface.width}×${surface.height}`
     count++
   }
@@ -138,6 +155,7 @@ async function stream() {
       hls.on(Player.Events.ERROR, (_event, data) => {
         if (data.fatal) fail(id)
       })
+      hls.on(Player.Events.MANIFEST_PARSED, qualityChanged)
       hls.loadSource(source)
       hls.attachMedia(el)
     }
@@ -208,7 +226,12 @@ onBeforeUnmount(() => {
         muted
         playsinline
         @playing="ready = true"
-        @waiting="() => { ready = false; resetCounter() }"
+        @waiting="
+          () => {
+            ready = false
+            resetCounter()
+          }
+        "
         @ended="ready = false"
       />
       <div class="shade" />
@@ -244,7 +267,27 @@ onBeforeUnmount(() => {
           <button :title="paused ? '继续播放' : '暂停'" :disabled="!!error" @click="toggle">
             <component :is="paused ? Play : Pause" :size="17" fill="currentColor" />
           </button>
-          <button title="视频源 / HLS" :class="{ selected: settings }" @click="settings = !settings">
+          <select
+            v-if="!external || !ready || hls"
+            v-model.number="quality"
+            aria-label="分辨率"
+            style="
+              background: #191c20aa;
+              color: white;
+              font-size: 12px;
+              border: none;
+              border-radius: 5px;
+              padding: 4px;
+            "
+          >
+            <option :value="0">自动</option>
+            <option v-for="q in [360, 540, 720, 1080]" :key="q" :value="q">{{ q }}p</option>
+          </select>
+          <button
+            title="视频源 / HLS"
+            :class="{ selected: settings }"
+            @click="settings = !settings"
+          >
             <Radio :size="19" />
           </button>
           <button :title="fullscreen || expanded ? '退出全屏' : '全屏'" @click="full">
@@ -254,7 +297,9 @@ onBeforeUnmount(() => {
       </div>
       <form v-if="settings" class="source" @submit.prevent="stream">
         <div class="between">
-          视频源<button type="button" title="关闭" @click="settings = false"><X :size="16" /></button>
+          视频源<button type="button" title="关闭" @click="settings = false">
+            <X :size="16" />
+          </button>
         </div>
         <input
           v-model.trim="url"
