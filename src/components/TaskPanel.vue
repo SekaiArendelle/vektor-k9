@@ -38,8 +38,9 @@ async function act(cmd: 'pause' | 'resume' | 'stop') {
     </div>
     <div class="body">
       <div class="between">
-        <strong>{{ task?.name || '暂无任务' }}</strong
-        ><span class="mono">{{ Math.round(progress) }}%</span>
+        <strong>{{ task?.name || '暂无任务' }}</strong><span class="mono"
+          >{{ Math.round(progress) }}%</span
+        >
       </div>
       <div class="track" role="progressbar" aria-label="任务进度" :aria-valuenow="progress">
         <div :style="{ width: progress + '%' }" />
