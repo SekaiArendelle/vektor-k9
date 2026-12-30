@@ -32,6 +32,7 @@ const route = useRoute(),
   full = ref(false)
 const dev = import.meta.env.DEV,
   roles = { admin: '管理员', operator: '操作员', viewer: '查看员' },
+  levelNames = { info: '提示', warning: '警告', critical: '严重' },
   scenarios = {
     nan: '无效数据',
     spike: 'IMU 突变',
@@ -67,17 +68,21 @@ async function inject(kind: string) {
   drawer.value = ''
   ElMessage.success('已发送仿真事件')
 }
-function save() {
+async function save() {
   if (
     Object.values(draft.value).some(
       ([lo, hi]) => !Number.isFinite(lo) || !Number.isFinite(hi) || lo >= hi,
     )
   )
     return ElMessage.warning('请输入有效数值，下限必须小于上限')
-  localStorage.rules = JSON.stringify(draft.value)
-  a.rules = JSON.parse(localStorage.rules)
-  drawer.value = ''
-  ElMessage.success('已更新本机告警阈值')
+  try {
+    const saved = await a.saveRules(draft.value)
+    draft.value = JSON.parse(JSON.stringify(saved)) as typeof draft.value
+    drawer.value = ''
+    ElMessage.success('告警阈值已保存，对所有终端生效')
+  } catch {
+    // Axios 拦截器已经提示错误；保留抽屉便于修正后重试。
+  }
 }
 async function toggle() {
   try {
@@ -122,6 +127,7 @@ async function toggle() {
             () => {
               drawer = '告警日志'
               a.unread = 0
+              void a.loadRecent().catch(() => {})
             }
           "
         >
@@ -182,9 +188,10 @@ async function toggle() {
   </main>
   <ElDrawer :model-value="!!drawer" :title="drawer" size="min(420px,100%)" @close="drawer = ''">
     <template v-if="drawer === '告警日志'"
-      ><p v-if="!a.entries.length" class="muted">当前会话暂无告警</p>
-      <div v-for="(e, i) in a.entries" :key="i" class="entry">
+      ><p v-if="!a.entries.length" class="muted">暂无告警记录</p>
+      <div v-for="(e, i) in a.entries" :key="e.id ?? i" class="entry">
         <small class="mono muted">{{ new Date(e.ts).toLocaleString() }}</small>
+        <span v-if="e.level" class="level" :class="e.level">{{ levelNames[e.level] }}</span>
         <p>{{ e.message }}</p>
       </div></template
     >
@@ -195,7 +202,8 @@ async function toggle() {
       </button></template
     >
     <template v-if="drawer === '告警阈值'"
-      ><div class="rule muted"><span>传感器</span><span>下限</span><span>上限</span></div>
+      ><p class="muted">阈值由服务端统一保存，保存后对所有已登录终端生效。</p>
+      <div class="rule muted"><span>传感器</span><span>下限</span><span>上限</span></div>
       <div v-for="(v, k) in draft" :key="k" class="rule">
         <label>{{ k === 'battery' ? '电量 %' : metrics[k].join(' ') }}</label><input
           v-model.number="v[0]"
@@ -330,6 +338,20 @@ nav {
   border-bottom: 1px solid var(--line);
   padding-top: 14px;
   overflow-wrap: anywhere;
+}
+.level {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  &.critical {
+    color: var(--red);
+  }
+  &.warning {
+    color: #ffad58;
+  }
+  &.info {
+    color: var(--cyan);
+  }
 }
 .mobile-link {
   padding: 16px;

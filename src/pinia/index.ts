@@ -2,8 +2,10 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { api } from '../api'
 import { RobotSocket } from '../ws/RobotSocket'
-import { empty, validate, limits, metrics } from '../utils/validate'
+import { empty, validate, limits } from '../utils/validate'
 import type { Role, Pose, Sample, World, Task, Frame } from '../types/protocol'
+import type { Alarm, AlarmLevel, AlarmType, Thresholds } from '../types/alarm'
+import { cloneThresholds, thresholdKeys } from '../types/alarm'
 export const useUser = defineStore('user', () => {
   const role = ref<Role>(sessionStorage.role || 'viewer')
   const admin = computed(() => role.value === 'admin')
@@ -16,48 +18,71 @@ export const useUser = defineStore('user', () => {
   return { role, admin, canControl, login }
 })
 export const useAlarm = defineStore('alarm', () => {
-  const entries = ref<{ message: string; ts: number }[]>([]),
+  type Notice = {
+    id?: string
+    message: string
+    ts: number
+    level?: AlarmLevel
+    type?: AlarmType
+    ack?: boolean
+    ackBy?: string
+    ackAt?: number
+    local?: boolean
+  }
+  const defaults = () => {
+    const out = {} as Thresholds
+    for (const key of thresholdKeys) out[key] = [limits[key][0], limits[key][1]]
+    return out
+  }
+  const entries = ref<Notice[]>([]),
     unread = ref(0),
-    banner = ref('')
-  const rules = ref<typeof limits>(
-    JSON.parse(localStorage.rules || 'null') || structuredClone(limits),
-  )
-  let previous = new Set<string>()
-  function raise(message: string) {
-    if (entries.value[0]?.message === message && Date.now() - entries.value[0].ts < 3000) return
-    entries.value.unshift({ message, ts: Date.now() })
+    banner = ref(''),
+    rules = ref<Thresholds>(defaults())
+  function noticeFromAlarm(alarm: Alarm): Notice {
+    return {
+      id: alarm.id,
+      message: alarm.message,
+      ts: alarm.ts,
+      level: alarm.level,
+      type: alarm.type,
+      ack: alarm.ack,
+      ackBy: alarm.ackBy,
+      ackAt: alarm.ackAt,
+    }
+  }
+  function raise(message: string, alarm?: Alarm) {
+    if (alarm && entries.value.some((entry) => entry.id === alarm.id)) return
+    if (!alarm && entries.value[0]?.message === message && Date.now() - entries.value[0].ts < 3000)
+      return
+    entries.value.unshift(alarm ? noticeFromAlarm(alarm) : { message, ts: Date.now(), local: true })
     entries.value.splice(200)
     unread.value++
     banner.value = message
   }
-  /** 阈值事件仅在进入越界区间时触发，恢复后重新布防。 */
-  function check(sample: Sample) {
-    const current = new Set<string>()
-    for (const key of Object.keys(rules.value) as (keyof typeof limits)[]) {
-      const [min, max] = rules.value[key]
-      const value = sample[key]
-      for (const [i, n] of (Array.isArray(value) ? value : [value]).entries()) {
-        const id = key + i
-        if (n < min || n > max) {
-          current.add(id)
-          if (!previous.has(id))
-            raise(
-              (key === 'battery' ? '电量' : metrics[key][0]) +
-                (Array.isArray(value) ? ' XYZ'[i + 1] : '') +
-                ' 越界：' +
-                n.toFixed(2) +
-                '，范围 ' +
-                min +
-                ' ~ ' +
-                max,
-            )
-        }
-      }
-    }
-    previous = current
-    if (sample.bad?.length) raise('异常数据 ' + sample.bad.join('、') + '，已沿用上一帧有效值')
+  function applyRules(next: Thresholds) {
+    rules.value = cloneThresholds(next)
+    localStorage.rules = JSON.stringify(rules.value)
   }
-  return { entries, unread, banner, rules, raise, check }
+  async function loadRules() {
+    const { data } = await api.get<Thresholds>('/settings/thresholds')
+    applyRules(data)
+    return data
+  }
+  async function saveRules(next: Thresholds) {
+    const { data } = await api.put<Thresholds>('/settings/thresholds', next)
+    applyRules(data)
+    return data
+  }
+  async function loadRecent(size = 50) {
+    const { data } = await api.get<{ items: Alarm[]; total: number }>('/history/alarms', {
+      params: { page: 1, size },
+    })
+    const local = entries.value.filter((entry) => entry.local)
+    entries.value = [...local, ...data.items.map(noticeFromAlarm)]
+      .sort((a, b) => b.ts - a.ts)
+      .slice(0, 200)
+  }
+  return { entries, unread, banner, rules, raise, applyRules, loadRules, saveRules, loadRecent }
 })
 export const useDevice = defineStore('device', () => {
   const online = ref(false),
@@ -103,6 +128,7 @@ export function connect() {
     m = useMission(),
     alarm = useAlarm(),
     t = useTelemetry()
+  void alarm.loadRules().catch(() => {})
   function receive(f: Frame) {
     if (!d.online) {
       if (alarm.banner.startsWith('机器狗离线')) alarm.banner = ''
@@ -139,11 +165,13 @@ export function connect() {
         )
           alarm.banner = ''
         t.push(s)
-        alarm.check(s)
         break
       }
       case 'alarm':
-        alarm.raise(f.payload.message)
+        alarm.raise(f.payload.message, f.payload.alarm)
+        break
+      case 'thresholds':
+        alarm.applyRules(f.payload)
         break
       case 'task_progress':
         m.task = f.payload

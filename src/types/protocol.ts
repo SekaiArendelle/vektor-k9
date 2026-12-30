@@ -1,3 +1,5 @@
+import type { Alarm, Thresholds } from './alarm'
+
 export type Role = 'admin' | 'operator' | 'viewer'
 export type Point = [number, number]
 export type Rect = { x: number; y: number; w: number; h: number }
@@ -43,6 +45,7 @@ export type Frame = { ts: number } & (
   | { type: 'pose'; payload: Pose }
   | { type: 'telemetry'; payload: Sample }
   | { type: 'task_progress'; payload: Task | null }
-  | { type: 'alarm'; payload: { message: string } }
+  | { type: 'alarm'; payload: { message: string; alarm?: Alarm } }
+  | { type: 'thresholds'; payload: Thresholds }
   | { type: 'pong' }
 )

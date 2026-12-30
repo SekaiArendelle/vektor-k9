@@ -1,15 +1,27 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { Activity, ClipboardList, Download, Pause, Play, RotateCcw, Search } from 'lucide-vue-next'
+import {
+  Activity,
+  CircleCheck,
+  ClipboardList,
+  Download,
+  Pause,
+  Play,
+  RotateCcw,
+  Search,
+} from 'lucide-vue-next'
 import { ElMessage, ElPagination } from 'element-plus'
 import { api } from '../api'
+import { useUser } from '../pinia'
 import { empty, validate } from '../utils/validate'
 import Trend from '../components/Trend.vue'
 import type { Command, Sample, Task } from '../types/protocol'
+import type { Alarm } from '../types/alarm'
 
-type Records = { telemetry: Sample; tasks: Task; logs: Command }
+type Records = { telemetry: Sample; tasks: Task; logs: Command; alarms: Alarm }
 type Kind = keyof Records
 type Page<T> = { items: T[]; total: number }
+const u = useUser()
 const metrics = {
   acc: '加速度',
   gyro: '角速度',
@@ -19,6 +31,7 @@ const metrics = {
   pressure: '气压',
   ultrasonic: '超声波',
 }
+const sources: Record<string, string> = { ...metrics, battery: '电量' }
 const labels = {
   running: '执行中',
   paused: '已暂停',
@@ -26,9 +39,12 @@ const labels = {
   success: '已完成',
   failed: '失败',
 }
-const names = { telemetry: '遥测数据', tasks: '任务记录', logs: '指令日志' }
+const levelNames = { info: '提示', warning: '警告', critical: '严重' }
+const typeNames = { threshold: '阈值', device: '设备', task: '任务', system: '系统' }
+const names = { telemetry: '遥测数据', tasks: '任务记录', logs: '指令日志', alarms: '告警记录' }
 const metric = ref<keyof typeof metrics>('acc')
-const tab = ref<'tasks' | 'logs'>('tasks')
+const tab = ref<'tasks' | 'logs' | 'alarms'>('tasks')
+const filters = ref({ status: '', user: '', level: '', type: '', source: '', ack: '' })
 const preset = ref(60)
 const from = ref(''),
   to = ref('')
@@ -37,15 +53,19 @@ const exporting = ref<Kind>()
 const samples = shallowRef<Sample[]>([])
 const tasks = shallowRef<Task[]>([])
 const logs = shallowRef<Command[]>([])
-const sizes = { telemetry: 3600, tasks: 8, logs: 8 }
-const pages = ref({ telemetry: 1, tasks: 1, logs: 1 })
-const totals = ref({ telemetry: 0, tasks: 0, logs: 0 })
-const loading = ref({ telemetry: false, tasks: false, logs: false })
-const errors = ref({ telemetry: false, tasks: false, logs: false })
-const requests = { telemetry: 0, tasks: 0, logs: 0 }
+const alarms = shallowRef<Alarm[]>([])
+const sizes = { telemetry: 3600, tasks: 8, logs: 8, alarms: 8 }
+const pages = ref({ telemetry: 1, tasks: 1, logs: 1, alarms: 1 })
+const totals = ref({ telemetry: 0, tasks: 0, logs: 0, alarms: 0 })
+const loading = ref({ telemetry: false, tasks: false, logs: false, alarms: false })
+const errors = ref({ telemetry: false, tasks: false, logs: false, alarms: false })
+const requests = { telemetry: 0, tasks: 0, logs: 0, alarms: 0 }
+const loadingAll = ref(false)
+const acking = ref('')
 const local = (ts: number) =>
   new Date(ts - new Date(ts).getTimezoneOffset() * 60000).toISOString().slice(0, 19)
 const stamp = (ts: number) => local(ts).replace('T', ' ')
+const sourceName = (source?: string) => (source ? (sources[source] ?? source) : '—')
 
 // Use recorded timestamps instead of assuming a constant sample interval.
 const speed = ref(1),
@@ -81,6 +101,17 @@ function play() {
 }
 onBeforeUnmount(pause)
 
+function kindParams(kind: Kind) {
+  const out: Record<string, string> = {}
+  if (kind === 'tasks' && filters.value.status) out.status = filters.value.status
+  if (kind === 'logs' && filters.value.user) out.user = filters.value.user
+  if (kind === 'alarms') {
+    for (const key of ['level', 'type', 'source', 'ack'] as const) {
+      if (filters.value[key]) out[key] = filters.value[key]
+    }
+  }
+  return out
+}
 async function fetchPage<K extends Kind>(
   kind: K,
   page: number,
@@ -88,7 +119,7 @@ async function fetchPage<K extends Kind>(
   interval = range.value,
 ) {
   const { data } = await api.get<Page<Records[K]>>(`/history/${kind}`, {
-    params: { ...interval, page, size },
+    params: { ...interval, ...kindParams(kind), page, size },
   })
   return data
 }
@@ -101,7 +132,8 @@ async function load(kind: Kind, page: number) {
     seek(0)
     samples.value = []
   } else if (kind === 'tasks') tasks.value = []
-  else logs.value = []
+  else if (kind === 'logs') logs.value = []
+  else alarms.value = []
   let ok = false
   try {
     const data = await fetchPage(kind, page, sizes[kind])
@@ -116,7 +148,8 @@ async function load(kind: Kind, page: number) {
       })
       seek(Math.max(0, samples.value.length - 1))
     } else if (kind === 'tasks') tasks.value = data.items as Task[]
-    else logs.value = data.items as Command[]
+    else if (kind === 'logs') logs.value = data.items as Command[]
+    else alarms.value = data.items as Alarm[]
     ok = true
   } finally {
     if (requests[kind] === id) {
@@ -139,80 +172,72 @@ async function query(minutes = preset.value) {
   }
   preset.value = minutes
   range.value = { from: start, to: end + 999 }
-  totals.value = { telemetry: 0, tasks: 0, logs: 0 }
-  await Promise.all([load('telemetry', 1), load('tasks', 1), load('logs', 1)])
+  totals.value = { telemetry: 0, tasks: 0, logs: 0, alarms: 0 }
+  await Promise.all([load('telemetry', 1), load('tasks', 1), load('logs', 1), load('alarms', 1)])
 }
 onMounted(() => query())
 
-function csvLine(fields: unknown[]) {
-  return (
-    fields
-      .map((value) => {
-        let str = String(value ?? '')
-        if (typeof value === 'string' && /^\s*[=+@-]/.test(str)) str = "'" + str
-        return `"${str.replaceAll('"', '""')}"`
-      })
-      .join(',') + '\r\n'
-  )
+async function loadAll() {
+  if (loadingAll.value) return
+  if (totals.value.telemetry > 36000)
+    return ElMessage.warning('遥测超过 36000 条，请缩小时间范围后再整段回放')
+  loadingAll.value = true
+  try {
+    const all: Sample[] = []
+    for (let page = 1; ; page++) {
+      const data = await fetchPage('telemetry', page, 3600, range.value)
+      all.push(...data.items)
+      if (!data.items.length || all.length >= data.total) break
+    }
+    let prev = empty
+    samples.value = all.map((raw) => {
+      prev = validate(raw, prev)
+      return prev
+    })
+    seek(Math.max(0, samples.value.length - 1))
+    ElMessage.success(`已加载整段遥测 ${samples.value.length} 条`)
+  } catch {
+    // Axios 拦截器已提示错误。
+  } finally {
+    loadingAll.value = false
+  }
 }
-function serialize(row: Sample | Task) {
-  if ('id' in row)
-    return csvLine([
-      row.ts,
-      stamp(row.ts),
-      row.id,
-      row.name,
-      labels[row.status],
-      row.progress,
-      row.message,
-      JSON.stringify(row.path),
-    ])
-  return csvLine([
-    row.ts,
-    stamp(row.ts),
-    row.mode,
-    row.battery,
-    ...row.acc,
-    ...row.gyro,
-    ...row.mag,
-    row.temp,
-    row.humidity,
-    row.pressure,
-    row.ultrasonic,
-    row.odom,
-    row.bad?.join(';'),
-  ])
+
+async function ack(item: Alarm) {
+  if (acking.value || item.ack) return
+  acking.value = item.id
+  try {
+    const { data } = await api.post<Alarm>(`/alarms/${item.id}/ack`)
+    const total = totals.value.alarms
+    if (filters.value.ack === 'false' && total > 0) {
+      const maxPage = Math.max(1, Math.ceil((total - 1) / sizes.alarms))
+      await load('alarms', Math.min(pages.value.alarms, maxPage))
+    } else {
+      alarms.value = alarms.value.map((record) => (record.id === item.id ? data : record))
+    }
+    ElMessage.success('告警已确认')
+  } finally {
+    acking.value = ''
+  }
 }
+
 async function download(kind: Kind) {
   if (exporting.value) return
   exporting.value = kind
   const interval = range.value
   try {
-    let blob: Blob
-    if (kind === 'logs') {
-      const { data } = await api.get<Blob>('/logs/export', {
-        params: interval,
-        responseType: 'blob',
-      })
-      blob = data
-    } else {
-      const header =
-        kind === 'tasks'
-          ? '时间戳,时间,任务ID,任务名称,状态,进度(%),说明,路径'
-          : '时间戳,时间,模式,电量(%),AccX,AccY,AccZ,GyroX,GyroY,GyroZ,MagX,MagY,MagZ,温度,湿度,气压,超声波,里程,异常字段'
-      const parts = ['\uFEFF' + header + '\r\n']
-      let page = 1,
-        count = 0
-      while (true) {
-        const { items, total } = await fetchPage(kind, page++, 3600, interval)
-        parts.push(items.map(serialize).join(''))
-        count += items.length
-        if (!items.length || count >= total) break
-      }
-      blob = new Blob(parts, { type: 'text/csv;charset=utf-8' })
-    }
+    const url =
+      kind === 'logs'
+        ? '/logs/export'
+        : kind === 'alarms'
+          ? '/alarms/export'
+          : `/history/${kind}/export`
+    const { data } = await api.get<Blob>(url, {
+      params: { ...interval, ...kindParams(kind) },
+      responseType: 'blob',
+    })
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
+    a.href = URL.createObjectURL(data)
     a.download = `${names[kind]}_${interval.from}_${interval.to}.csv`
     a.click()
     window.setTimeout(() => URL.revokeObjectURL(a.href), 30000)
@@ -336,6 +361,9 @@ async function download(kind: Kind) {
           :current-page="pages.telemetry"
           @current-change="load('telemetry', $event)"
         />
+        <button class="btn" :disabled="loadingAll" @click="loadAll">
+          <Play :size="14" />{{ loadingAll ? '加载中…' : '整段回放' }}
+        </button>
       </div>
     </section>
 
@@ -345,10 +373,63 @@ async function download(kind: Kind) {
         <div class="switch row">
           <button :class="{ selected: tab === 'tasks' }" @click="tab = 'tasks'">任务记录</button>
           <button :class="{ selected: tab === 'logs' }" @click="tab = 'logs'">指令日志</button>
+          <button :class="{ selected: tab === 'alarms' }" @click="tab = 'alarms'">告警记录</button>
         </div>
         <button class="btn export" :disabled="!!exporting || !totals[tab]" @click="download(tab)">
           <Download :size="15" />{{ exporting === tab ? '导出中…' : '导出 CSV' }}
         </button>
+      </div>
+      <div v-if="tab === 'tasks'" class="subfilters row">
+        <label
+          >状态
+          <select v-model="filters.status" aria-label="任务状态筛选" @change="load('tasks', 1)">
+            <option value="">全部</option>
+            <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+      </div>
+      <div v-else-if="tab === 'logs'" class="subfilters row">
+        <label
+          >操作人
+          <select v-model="filters.user" aria-label="操作人筛选" @change="load('logs', 1)">
+            <option value="">全部</option>
+            <option value="admin">管理员</option>
+            <option value="operator">操作员</option>
+            <option value="viewer">查看员</option>
+            <option value="anonymous">匿名</option>
+          </select>
+        </label>
+      </div>
+      <div v-else class="subfilters row">
+        <label
+          >级别
+          <select v-model="filters.level" aria-label="告警级别筛选" @change="load('alarms', 1)">
+            <option value="">全部</option>
+            <option v-for="(label, key) in levelNames" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <label
+          >类型
+          <select v-model="filters.type" aria-label="告警类型筛选" @change="load('alarms', 1)">
+            <option value="">全部</option>
+            <option v-for="(label, key) in typeNames" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <label
+          >来源
+          <select v-model="filters.source" aria-label="告警来源筛选" @change="load('alarms', 1)">
+            <option value="">全部</option>
+            <option v-for="(label, key) in sources" :key="key" :value="key">{{ label }}</option>
+          </select>
+        </label>
+        <label
+          >确认
+          <select v-model="filters.ack" aria-label="告警确认状态筛选" @change="load('alarms', 1)">
+            <option value="">全部</option>
+            <option value="false">未确认</option>
+            <option value="true">已确认</option>
+          </select>
+        </label>
       </div>
       <div class="scroll">
         <table v-if="tab === 'tasks'">
@@ -371,7 +452,7 @@ async function download(kind: Kind) {
             </tr>
           </tbody>
         </table>
-        <table v-else>
+        <table v-else-if="tab === 'logs'">
           <thead>
             <tr>
               <th>执行时间</th>
@@ -388,6 +469,45 @@ async function download(kind: Kind) {
               <td class="mono">{{ item.type }}</td>
               <td class="muted mono params" :title="item.params">{{ item.params || '—' }}</td>
               <td>{{ item.result }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <table v-else>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>级别</th>
+              <th>类型</th>
+              <th>来源</th>
+              <th>告警内容</th>
+              <th>状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in alarms" :key="item.id">
+              <td class="mono">{{ stamp(item.ts) }}</td>
+              <td>
+                <span class="level-tag" :class="item.level">{{ levelNames[item.level] }}</span>
+              </td>
+              <td>{{ typeNames[item.type] }}</td>
+              <td>{{ sourceName(item.source) }}</td>
+              <td class="muted">{{ item.message }}</td>
+              <td :class="item.ack ? 'success' : 'failed'">
+                {{ item.ack ? '已确认' + (item.ackBy ? ' · ' + item.ackBy : '') : '未确认' }}
+              </td>
+              <td>
+                <button
+                  v-if="!item.ack && u.canControl"
+                  class="btn ack"
+                  :disabled="acking === item.id"
+                  @click="ack(item)"
+                >
+                  <CircleCheck :size="14" />{{ acking === item.id ? '确认中…' : '确认' }}
+                </button>
+                <span v-else-if="!item.ack" class="muted">只读</span>
+                <span v-else class="muted">—</span>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -525,6 +645,43 @@ input[type='range'] {
 }
 .scroll {
   overflow-x: auto;
+}
+.subfilters {
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.subfilters label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.subfilters select {
+  padding: 6px 9px;
+}
+.level-tag {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #ffffff0d;
+}
+.level-tag.critical {
+  color: var(--red);
+}
+.level-tag.warning {
+  color: #ffad58;
+}
+.level-tag.info {
+  color: var(--cyan);
+}
+.ack {
+  padding: 5px 9px;
+  font-size: 12px;
 }
 table {
   width: 100%;

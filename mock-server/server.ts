@@ -1,33 +1,92 @@
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import express, { type ErrorRequestHandler } from 'express'
+import express, { type ErrorRequestHandler, type Request } from 'express'
 import { WebSocket, WebSocketServer } from 'ws'
-import type { Command, Frame, Role } from '../src/types/protocol.js'
+import type { Command, Frame, Role, Sample, Task } from '../src/types/protocol.js'
+import type { Thresholds } from '../src/types/alarm.js'
+import { AlarmCenter } from './alarm-center.js'
 import { bounded, csv, history, inRange, point, sequence, Templates } from './data.js'
+import { csvSamples, csvTasks } from './exports.js'
+import { Persistence } from './persistence.js'
 import { plan } from './world/planner.js'
 import { ApiError, append, Simulator } from './world/simulator.js'
 
 export function createRobotServer({
   dev = false,
   templateFile,
-}: { dev?: boolean; templateFile?: URL } = {}) {
+  dataDir,
+}: { dev?: boolean; templateFile?: URL; dataDir?: string | URL } = {}) {
   const app = express(),
     api = express.Router(),
     server = createServer(app)
   const sessions = new Map<string, Role>()
   const sockets = new Map<WebSocket, string>()
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 })
-  const logs: Command[] = [],
+  const persistence = dataDir === undefined ? undefined : new Persistence({ dataDir })
+  const loadedSamples = persistence?.loadSamples() ?? []
+  const loadedTasks = persistence?.loadTasks() ?? []
+  const logs: Command[] = persistence?.loadLogs() ?? [],
     templates = new Templates(templateFile)
   let offlineUntil = 0
-  const robot = new Simulator((frame) => {
+  const broadcast = (frame: Frame) => {
     if (!sockets.size) return
     const data = JSON.stringify(frame)
     for (const ws of sockets.keys()) {
       if (ws.bufferedAmount > 1024 * 1024) ws.terminate()
       else if (ws.readyState === WebSocket.OPEN) ws.send(data)
     }
+  }
+  const alarmCenter = new AlarmCenter({
+    records: persistence?.loadAlarms(),
+    thresholds: persistence?.loadThresholds(),
+    onChange: (record) => persistence?.appendAlarm(record),
+    onAlarm: (record) =>
+      broadcast({
+        type: 'alarm',
+        ts: record.ts,
+        payload: { message: record.message, alarm: record },
+      }),
+    onThresholds: (rules) => persistence?.saveThresholds(rules),
   })
+  const lastTaskState = new Map<string, string>()
+  const recordTask = (task: Task | null) => {
+    if (!task || !persistence) return
+    const signature = task.status + '|' + task.message
+    if (lastTaskState.get(task.id) === signature) return
+    lastTaskState.set(task.id, signature)
+    persistence.appendTask({
+      ...task,
+      ...(task.path === undefined ? {} : { path: [...task.path] }),
+    })
+  }
+  const robot = new Simulator((frame) => {
+    if (frame.type === 'telemetry') {
+      persistence?.appendSample(frame.payload)
+      broadcast(frame)
+      alarmCenter.observe(frame.payload)
+      return
+    }
+    if (frame.type === 'alarm') {
+      const record = alarmCenter.device(frame.payload.message, frame.ts)
+      broadcast({
+        ...frame,
+        payload: { message: frame.payload.message, alarm: record },
+      })
+      return
+    }
+    if (frame.type === 'task_progress') recordTask(frame.payload)
+    broadcast(frame)
+  })
+  // 恢复历史：新进程刚生成的初始采样放在旧采样之后；任务只恢复已结束的记录。
+  if (loadedSamples.length) {
+    const fresh = robot.samples.splice(0, robot.samples.length)
+    for (const sample of loadedSamples) robot.samples.push(sample)
+    for (const sample of fresh) robot.samples.push(sample)
+  }
+  if (loadedTasks.length) {
+    robot.tasks.length = 0
+    for (const task of loadedTasks) robot.tasks.push(task)
+  }
   server.on('upgrade', (req, socket, head) => {
     const url = new URL('http://localhost' + req.url)
     const token = url.searchParams.get('token') ?? ''
@@ -56,6 +115,7 @@ export function createRobotServer({
       send({ type: 'pose', ts, payload: robot.pose })
       send({ type: 'telemetry', ts: sample.ts, payload: sample })
       send({ type: 'task_progress', ts, payload: robot.task })
+      send({ type: 'thresholds', ts, payload: alarmCenter.thresholds })
     })
   })
   let timer: ReturnType<typeof setInterval>
@@ -72,6 +132,38 @@ export function createRobotServer({
     return close(cb)
   }
 
+  const queryText = (req: Request, key: string) => {
+    const value = req.query[key]
+    if (value === undefined) return undefined
+    if (typeof value !== 'string') throw new ApiError('查询参数格式错误')
+    return value.trim() || undefined
+  }
+  const telemetryList = (req: Request): Sample[] => {
+    const mode = queryText(req, 'mode')
+    return mode ? robot.samples.filter((sample) => sample.mode === mode) : robot.samples
+  }
+  const taskStatuses: readonly Task['status'][] = [
+    'running',
+    'paused',
+    'success',
+    'failed',
+    'stopped',
+  ]
+  const taskList = (req: Request): Task[] => {
+    const status = queryText(req, 'status')
+    if (status !== undefined && !taskStatuses.includes(status as Task['status']))
+      throw new ApiError('任务状态参数错误')
+    return status ? robot.tasks.filter((task) => task.status === status) : robot.tasks
+  }
+  const logList = (req: Request): Command[] => {
+    const user = queryText(req, 'user')
+    return user ? logs.filter((log) => log.user === user) : logs
+  }
+  const audit = (entry: Command) => {
+    append(logs, entry, 20000)
+    persistence?.appendLog(entry)
+  }
+
   app.disable('x-powered-by')
   app.use('/api', api)
   api.use(express.json({ limit: '64kb' }))
@@ -82,10 +174,26 @@ export function createRobotServer({
   })
   api.post('/auth/login', (req, res) => {
     const { username: role, password } = req.body
-    if (!['admin', 'operator', 'viewer'].includes(role) || password !== '123456')
+    const ts = Date.now()
+    if (!['admin', 'operator', 'viewer'].includes(role) || password !== '123456') {
+      audit({
+        ts,
+        user: typeof role === 'string' && role ? role.slice(0, 20) : 'anonymous',
+        type: 'POST /auth/login',
+        params: '{"password":"***"}',
+        result: '失败：用户名或密码错误',
+      })
       throw new ApiError('用户名或密码错误', 401)
+    }
     const token = randomUUID()
     sessions.set(token, role)
+    audit({
+      ts,
+      user: role,
+      type: 'POST /auth/login',
+      params: '{"password":"***"}',
+      result: '成功',
+    })
     res.json({ token, role })
   })
   api.use((req, res, next) => {
@@ -93,6 +201,7 @@ export function createRobotServer({
     const role = sessions.get(token)
     if (!role) throw new ApiError('请先登录', 401)
     res.locals.token = token
+    res.locals.role = role
     if (req.method === 'GET' || req.method === 'HEAD') return next()
     const ts = Date.now(),
       type = req.method + ' ' + req.path
@@ -100,7 +209,7 @@ export function createRobotServer({
       /password|token/i.test(k) ? '***' : v,
     ).slice(0, 2048)
     res.on('finish', () =>
-      append(logs, { ts, user: role, type, params, result: res.locals.message ?? '成功' }, 20000),
+      audit({ ts, user: role, type, params, result: res.locals.message ?? '成功' }),
     )
     next()
   })
@@ -112,15 +221,37 @@ export function createRobotServer({
   })
   api.get('/map', (_req, res) => res.json(robot.world))
   api.get('/templates', (_req, res) => res.json(templates.items))
-  api.get('/history/telemetry', (req, res) => res.json(history(req, robot.samples, true)))
-  api.get('/history/tasks', (req, res) => res.json(history(req, robot.tasks)))
-  api.get('/history/logs', (req, res) => res.json(history(req, logs)))
+  api.get('/history/telemetry', (req, res) => res.json(history(req, telemetryList(req), true)))
+  api.get('/history/tasks', (req, res) => res.json(history(req, taskList(req))))
+  api.get('/history/logs', (req, res) => res.json(history(req, logList(req))))
+  api.get('/history/alarms', (req, res) =>
+    res.json(alarmCenter.query(req.query as Record<string, unknown>)),
+  )
   api.get('/logs/export', (req, res) =>
     res
       .attachment('commands.csv')
       .type('text/csv')
-      .send(csv(inRange(req, logs))),
+      .send(csv(inRange(req, logList(req)))),
   )
+  api.get('/history/telemetry/export', (req, res) =>
+    res
+      .attachment('telemetry.csv')
+      .type('text/csv')
+      .send(csvSamples(inRange(req, telemetryList(req)))),
+  )
+  api.get('/history/tasks/export', (req, res) =>
+    res
+      .attachment('tasks.csv')
+      .type('text/csv')
+      .send(csvTasks(inRange(req, taskList(req)))),
+  )
+  api.get('/alarms/export', (req, res) =>
+    res
+      .attachment('alarms.csv')
+      .type('text/csv')
+      .send(alarmCenter.csv(req.query as Record<string, unknown>)),
+  )
+  api.get('/settings/thresholds', (_req, res) => res.json(alarmCenter.thresholds))
 
   api.use((_req, res, next) => {
     if (sessions.get(res.locals.token) === 'viewer') throw new ApiError('只读账号无控制权限', 403)
@@ -164,9 +295,17 @@ export function createRobotServer({
     robot.emergency(req.path.toLowerCase().startsWith('/e-stop'))
     res.json({ ok: true })
   })
+  api.post('/alarms/:id/ack', (req, res) => {
+    res.json(alarmCenter.ack(req.params.id, res.locals.role))
+  })
   api.use((_req, res, next) => {
     if (sessions.get(res.locals.token) !== 'admin') throw new ApiError('仅管理员可操作', 403)
     next()
+  })
+  api.put('/settings/thresholds', (req, res) => {
+    const rules: Thresholds = alarmCenter.updateThresholds(req.body)
+    broadcast({ type: 'thresholds', ts: Date.now(), payload: rules })
+    res.json(rules)
   })
   api.post('/templates', (req, res) => res.json(templates.update(undefined, req.body)))
   api.put('/templates/:id', (req, res) => res.json(templates.update(req.params.id, req.body)))
